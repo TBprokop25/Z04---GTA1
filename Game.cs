@@ -48,6 +48,16 @@ public partial class Game
     Camera2D cam;
     float vx0, vy0, vx1, vy1;
 
+    // skalovani interniho rozliseni (1280x720) na skutecne okno / celou obrazovku
+    public static float VScale = 1f, VOffX = 0f, VOffY = 0f;
+    bool fullscreen;
+
+    // volby kamery (nastavuje hrac)
+    float camZoomUser = 1f;      // kolecko mysi: 0.6 (ze vzdalenosti) .. 1.8 (zblizka)
+    int camMode;                 // 0 = klasicka (vystredena), 1 = s predvidanim (kouka ve smeru pohybu/mireni)
+    Vector2 camLook;             // plynule dobihajici odsazeni pohledu
+    static readonly string[] CamNames = { "vystredena", "s predvidanim" };
+
     // pickupy, lakovna, ohorele fleky po vybuchu
     class Pickup { public Vector2 Pos; public int Kind; public float Life = 22f; }   // 0 zdravi, 1 penize
     class Scorch { public Vector2 Pos; public float R, Age; }
@@ -224,6 +234,10 @@ public partial class Game
 
     public void Update(float dt)
     {
+        if (Raylib.IsKeyPressed(Keys.F11) ||
+            (Raylib.IsKeyPressed(Keys.Enter) && (Raylib.IsKeyDown(Keys.LeftAlt) || Raylib.IsKeyDown(Keys.RightAlt))))
+            ToggleFullscreen();
+
         animT += dt;
         dayTime = (dayTime + dt / 150f) % 1f;   // cely den/noc cyklus za 150 s
         UpdateWeather(dt);
@@ -268,7 +282,7 @@ public partial class Game
 
     void UpdateShop()
     {
-        var mp = Raylib.GetMousePosition();
+        var mp = VMouse();
         bool click = Raylib.IsMouseButtonPressed(Keys.MouseLeft);
         for (int i = 0; i < Weapons.All.Length; i++)
         {
@@ -369,7 +383,7 @@ public partial class Game
         world.Resolve(ref pPos, 9);
 
         // mireni a strelba
-        var mw = Raylib.GetScreenToWorld2D(Raylib.GetMousePosition(), cam);
+        var mw = Raylib.GetScreenToWorld2D(VMouse(), cam);
         pAngle = MathF.Atan2(mw.Y - pPos.Y, mw.X - pPos.X);
 
         // rucni prebijeni (R) - zaloha je neomezena
@@ -545,7 +559,7 @@ public partial class Game
 
         if (v.Kind == VKind.Tank)
         {
-            var mw = Raylib.GetScreenToWorld2D(Raylib.GetMousePosition(), cam);
+            var mw = Raylib.GetScreenToWorld2D(VMouse(), cam);
             v.TurretAngle = MathF.Atan2(mw.Y - v.Pos.Y, mw.X - v.Pos.X);
             if (Raylib.IsMouseButtonDown(Keys.MouseLeft) && fireT <= 0)
             {
@@ -1640,11 +1654,31 @@ public partial class Game
 
     void UpdateCamera(float dt)
     {
-        float tz = 1f;
-        if (car != null) tz = 0.95f - MathF.Min(MathF.Abs(car.Speed) / car.MaxSpeed, 1f) * 0.3f;
-        cam.Zoom += (tz - cam.Zoom) * MathF.Min(1f, 2f * dt);
+        // kolecko mysi = plynule priblizeni / oddaleni
+        float wheel = Raylib.GetMouseWheelMove();
+        if (wheel != 0) camZoomUser = Math.Clamp(camZoomUser + wheel * 0.12f, 0.6f, 1.8f);
+        // C = prepnuti rezimu kamery
+        if (Raylib.IsKeyPressed(Keys.C))
+        {
+            camMode = (camMode + 1) % CamNames.Length;
+            Say("Kamera: " + CamNames[camMode] + "  (kolecko = zoom)");
+        }
+
+        float tz = camZoomUser;
+        if (car != null) tz *= 0.95f - MathF.Min(MathF.Abs(car.Speed) / car.MaxSpeed, 1f) * 0.3f;
+        cam.Zoom += (tz - cam.Zoom) * MathF.Min(1f, 3f * dt);
         cam.Offset = new Vector2(W / 2f, H / 2f);
-        cam.Target = pPos + new Vector2(Rnd(-0.5f, 0.5f) * shake, Rnd(-0.5f, 0.5f) * shake);
+
+        // rezim "s predvidanim": kamera se posune ve smeru jizdy / mireni
+        Vector2 want = Vector2.Zero;
+        if (camMode == 1)
+        {
+            if (car != null) want = DirOf(car.Angle) * MathF.Min(MathF.Abs(car.Speed) / car.MaxSpeed, 1f) * 220f;
+            else want = DirOf(pAngle) * (holstered ? 70f : 150f);
+        }
+        camLook += (want - camLook) * MathF.Min(1f, 4f * dt);
+
+        cam.Target = pPos + camLook + new Vector2(Rnd(-0.5f, 0.5f) * shake, Rnd(-0.5f, 0.5f) * shake);
         cam.Rotation = 0;
     }
 
@@ -1675,7 +1709,7 @@ public partial class Game
         if (Raylib.IsKeyPressed(Keys.Down) || Raylib.IsKeyPressed(Keys.S)) sel = (sel + 1) % n;
         if (Raylib.IsKeyPressed(Keys.Up) || Raylib.IsKeyPressed(Keys.W)) sel = (sel + n - 1) % n;
 
-        var mp = Raylib.GetMousePosition();
+        var mp = VMouse();
         bool click = Raylib.IsMouseButtonPressed(Keys.MouseLeft);
         bool go = Raylib.IsKeyPressed(Keys.Enter) || Raylib.IsKeyPressed(Keys.Space);
         for (int i = 0; i < n; i++)
@@ -1699,6 +1733,39 @@ public partial class Game
     {
         Raylib.DrawText(s, x + 2, y + 2, size, Raylib.Fade(Pal.Black, 0.7f));
         Raylib.DrawText(s, x, y, size, c);
+    }
+
+    // ------------------------------------------------------------ viewport / fullscreen
+
+    // Prepocte skalovani a cerne pruhy podle aktualni velikosti okna. Vola se pred Update.
+    public void UpdateViewport()
+    {
+        int sw = Raylib.GetScreenWidth(), sh = Raylib.GetScreenHeight();
+        VScale = MathF.Min((float)sw / W, (float)sh / H);
+        VOffX = (sw - W * VScale) / 2f;
+        VOffY = (sh - H * VScale) / 2f;
+    }
+
+    // Vyskaluje interni texturu (s cernymi pruhy) na cele okno.
+    public void Present(RenderTexture2D target)
+    {
+        var src = new Rectangle(0, 0, target.Texture.Width, -target.Texture.Height); // RT je svisle prevraceny
+        var dst = new Rectangle(VOffX, VOffY, W * VScale, H * VScale);
+        Raylib.DrawTexturePro(target.Texture, src, dst, Vector2.Zero, 0, Pal.White);
+    }
+
+    // Pozice mysi prepoctena do interniho rozliseni 1280x720 (platne i ve fullscreenu).
+    static Vector2 VMouse()
+    {
+        var m = Raylib.GetMousePosition();
+        return new Vector2((m.X - VOffX) / VScale, (m.Y - VOffY) / VScale);
+    }
+
+    void ToggleFullscreen()
+    {
+        Raylib.ToggleBorderlessWindowed();
+        fullscreen = !fullscreen;
+        Sfx.Play(Snd.Click);
     }
 
     public void Draw()
@@ -1764,16 +1831,7 @@ public partial class Game
             Raylib.DrawText(sub, (int)spray.X - sw / 2, (int)spray.Y + 6, 14, Pal.White);
         }
 
-        var bd = world.BankDoor;
-        if (InView(bd))
-        {
-            bool ready = bankCd <= 0 && !robbing;
-            Color bc = ready ? new Color(240, 200, 60, 255) : new Color(130, 130, 130, 255);
-            float bp = 1f + MathF.Sin(animT * 4f) * 0.06f;
-            Raylib.DrawCircleV(bd, 55, Raylib.Fade(bc, 0.25f));
-            Raylib.DrawCircleLines((int)bd.X, (int)bd.Y, 55 * bp, bc);
-            Raylib.DrawText("$", (int)bd.X - 7, (int)bd.Y - 16, 34, bc);
-        }
+        DrawDoors();
 
         foreach (var v in vehicles)
             if (v.State == VState.Wreck && InView(v.Pos)) DrawVehicle(v);
@@ -1931,6 +1989,53 @@ public partial class Game
         if (shop && scr == Scr.Play) DrawShop();
         if (mapOpen && scr == Scr.Play) DrawBigMap();
         if (scr != Scr.Play) DrawMenu();
+    }
+
+    // Vstupy do budov - zvyraznena podlozka + ikona + prompt "[E] VSTOUPIT" kdyz jsi blizko.
+    void DrawDoors()
+    {
+        (Vector2 pos, string name, Color col, string icon, float cd)[] doors =
+        {
+            (world.BankDoor,      "BANKA",     new Color(240, 200, 60, 255),  "05_ikony/minimapa/m_bank.png",      bankCd),
+            (world.HospitalDoor,  "NEMOCNICE", new Color(250, 110, 110, 255), "05_ikony/minimapa/m_hospital.png",  0f),
+            (world.SafehouseDoor, "UKRYT",     new Color(110, 220, 150, 255), "05_ikony/minimapa/m_safehouse.png", 0f),
+            (world.GunShopDoor,   "ZBROJNICE", new Color(255, 170, 80, 255),  "05_ikony/minimapa/m_gunshop.png",   0f),
+            (world.StoreDoor,     "VECERKA",   new Color(120, 220, 230, 255), "05_ikony/minimapa/m_store.png",     0f),
+            (world.GasDoor,       "BENZINKA",  new Color(255, 110, 110, 255), "",                                  gasCd),
+            (world.VillaDoor,     "VILA",      new Color(200, 160, 255, 255), "",                                  villaCd),
+        };
+
+        float pulse = 0.5f + 0.5f * MathF.Sin(animT * 4f);
+        foreach (var d in doors)
+        {
+            if (!InView(d.pos)) continue;
+            bool near = NearDoor(d.pos);
+            bool locked = d.cd > 0;
+            Color c = locked ? new Color(140, 140, 145, 255) : d.col;
+
+            Raylib.DrawCircleV(d.pos + new Vector2(0, 3), 30, Raylib.Fade(Pal.Black, 0.28f));
+            Raylib.DrawCircleV(d.pos, 28, Raylib.Fade(c, 0.20f + pulse * 0.10f));
+            Raylib.DrawCircleLines((int)d.pos.X, (int)d.pos.Y, 28 + pulse * 3, Raylib.Fade(c, near ? 0.95f : 0.6f));
+
+            if (d.icon.Length > 0 && Assets.Have(d.icon))
+                Assets.DrawCentered(d.icon, d.pos, 0, 0.5f, locked ? new Color(170, 170, 170, 255) : Pal.White);
+            else
+            {
+                Raylib.DrawCircleV(d.pos, 13, c);
+                Raylib.DrawCircleLines((int)d.pos.X, (int)d.pos.Y, 13, Pal.Black);
+                Txt(d.name[..1], (int)d.pos.X - 5, (int)d.pos.Y - 9, 20, Pal.White);
+            }
+
+            if (near)
+            {
+                float by = d.pos.Y - 48 - pulse * 4;
+                string t = locked ? $"{d.name}  (pockej {MathF.Ceiling(d.cd)}s)" : $"[E] VSTOUPIT - {d.name}";
+                int tw = Raylib.MeasureText(t, 18);
+                Raylib.DrawRectangleRounded(new Rectangle(d.pos.X - tw / 2 - 10, by, tw + 20, 26), 0.4f, 6, Raylib.Fade(Pal.Black, 0.80f));
+                Raylib.DrawRectangle((int)(d.pos.X - tw / 2 - 10), (int)by, tw + 20, 3, c);
+                Txt(t, (int)(d.pos.X - tw / 2), (int)by + 5, 18, locked ? new Color(220, 220, 225, 255) : Pal.Yellow);
+            }
+        }
     }
 
     void DrawVehicle(Vehicle v)
@@ -2451,7 +2556,7 @@ public partial class Game
             Txt("WASTED", W / 2 - tw / 2, H / 2 - 48, 96, Pal.Red);
         }
 
-        Txt("P/ESC pauza  M mapa  B obchod  E auto  Q zbran  F schovat/vytahnout", 22, H - 28, 16, new Color(200, 200, 205, 255));
+        Txt("P/ESC pauza  M mapa  B obchod  E auto/budova  Q zbran  C kamera  kolecko zoom  F11 cela obrazovka", 22, H - 28, 16, new Color(200, 200, 205, 255));
 
         DrawMinimap();
     }
@@ -2547,6 +2652,8 @@ public partial class Game
             { "B", "obchod (zbrane 1-6, brneni 7)" },
             { "N", "nova mise" },
             { "M", "velka mapa" },
+            { "C / kolecko", "rezim kamery / priblizeni" },
+            { "F11", "cela obrazovka (Alt+Enter)" },
             { "E u banky", "vykrast banku (12 s)" },
             { "E u nemocnice", "plne vyleceni ($200)" },
             { "E u ukrytu", "smazat hvezdy + ulozit hru" },
@@ -2554,8 +2661,8 @@ public partial class Game
         };
         for (int i = 0; i < rows.GetLength(0); i++)
         {
-            Txt(rows[i, 0], px + 28, py + 66 + i * 26, 21, Pal.White);
-            Txt(rows[i, 1], px + 260, py + 66 + i * 26, 21, new Color(200, 200, 205, 255));
+            Txt(rows[i, 0], px + 28, py + 62 + i * 23, 20, Pal.White);
+            Txt(rows[i, 1], px + 260, py + 62 + i * 23, 20, new Color(200, 200, 205, 255));
         }
 
         Txt("TIPY", px + 28, py + 470, 22, Pal.Yellow);
@@ -2570,11 +2677,18 @@ public partial class Game
 
     void DrawMinimap()
     {
-        int boxW = 210, boxH = (int)MathF.Round(boxW * world.HPx / world.WPx);
-        int mx = W - boxW - 14, my = H - boxH - 40;
+        int boxW = 232, boxH = (int)MathF.Round(boxW * world.HPx / world.WPx);
+        int mx = W - boxW - 16, my = H - boxH - 42;
         float sx = boxW / world.WPx, sy = boxH / world.HPx;
+        var frame = new Rectangle(mx - 6, my - 6, boxW + 12, boxH + 12);
 
-        Raylib.DrawRectangle(mx - 3, my - 3, boxW + 6, boxH + 6, Pal.Black);
+        // ramecek: tmave pozadi + stin + zlaty okraj
+        Raylib.DrawRectangleRounded(new Rectangle(frame.X + 3, frame.Y + 4, frame.Width, frame.Height), 0.14f, 8, Raylib.Fade(Pal.Black, 0.45f));
+        Raylib.DrawRectangleRounded(frame, 0.14f, 8, new Color(16, 16, 22, 240));
+
+        Vector2 M(Vector2 p) => new(mx + p.X * sx, my + p.Y * sy);
+
+        Raylib.BeginScissorMode(mx, my, boxW, boxH);
         var mt = Assets.Get(World.MapTex);
         if (mt.Id != 0)
             Raylib.DrawTexturePro(mt, new Rectangle(0, 0, mt.Width, mt.Height),
@@ -2582,11 +2696,48 @@ public partial class Game
         else
             Raylib.DrawRectangle(mx, my, boxW, boxH, Pal.MapBg);
 
-        void Dot(Vector2 p, int rad, Color c) => Raylib.DrawCircle(mx + (int)(p.X * sx), my + (int)(p.Y * sy), rad, c);
+        // v noci minimapu lehce ztmav
+        if (Night > 0.05f)
+            Raylib.DrawRectangle(mx, my, boxW, boxH, Raylib.Fade(new Color(8, 12, 38, 255), Night * 0.5f));
 
+        void Dot(Vector2 p, float rad, Color c)
+        {
+            var s = M(p);
+            Raylib.DrawCircleV(s, rad + 1, Raylib.Fade(Pal.Black, 0.5f));
+            Raylib.DrawCircleV(s, rad, c);
+        }
+        // POI jako ikonka z noveho baliku (fallback = barevna tecka)
+        void Poi(Vector2 p, string icon, Color c)
+        {
+            if (Assets.Have(icon)) Assets.DrawCentered(icon, M(p), 0, 0.26f, Pal.White);
+            else Dot(p, 4, c);
+        }
+
+        // vyrez obrazovky (kde prave jsi)
+        float vw = W / cam.Zoom * sx, vh = H / cam.Zoom * sy;
+        Raylib.DrawRectangleLines(mx + (int)(cam.Target.X * sx - vw / 2), my + (int)(cam.Target.Y * sy - vh / 2),
+            (int)vw, (int)vh, Raylib.Fade(Pal.White, 0.55f));
+
+        // sluzby
+        Poi(spray, "05_ikony/minimapa/m_paint.png", new Color(255, 90, 180, 255));
+        Poi(world.BankDoor, "05_ikony/minimapa/m_bank.png", new Color(240, 200, 60, 255));
+        Poi(world.HospitalDoor, "05_ikony/minimapa/m_hospital.png", new Color(250, 110, 110, 255));
+        Poi(world.SafehouseDoor, "05_ikony/minimapa/m_safehouse.png", new Color(110, 220, 150, 255));
+        Poi(world.GunShopDoor, "05_ikony/minimapa/m_gunshop.png", new Color(255, 170, 80, 255));
+        Poi(world.StoreDoor, "05_ikony/minimapa/m_store.png", new Color(120, 220, 230, 255));
+        Dot(world.GasDoor, 4, new Color(255, 110, 110, 255));
+        Dot(world.VillaDoor, 4, new Color(200, 160, 255, 255));
+
+        // cil questu (pulzuje)
         if (QuestPoint() is Vector2 qMini)
-            Dot(qMini, 5, quest!.Type == QType.Assassinate ? Pal.Red : Pal.Yellow);
+        {
+            float qp = 1f + 0.25f * MathF.Sin(animT * 6f);
+            if (Assets.Have("05_ikony/minimapa/m_quest.png"))
+                Assets.DrawCentered("05_ikony/minimapa/m_quest.png", M(qMini), 0, 0.28f * qp, Pal.White);
+            else Dot(qMini, 5, quest!.Type == QType.Assassinate ? Pal.Red : Pal.Yellow);
+        }
 
+        // pronasledovatele
         if (Stars > 0)
         {
             foreach (var v in vehicles)
@@ -2594,26 +2745,28 @@ public partial class Game
                     Dot(v.Pos, 3, v.Kind == VKind.Tank ? Pal.Red : Pal.Blue);
             foreach (var p in people)
                 if (!p.Dead && p.Kind != PKind.Civil) Dot(p.Pos, 2, Pal.Blue);
-            if (heli != null) Dot(heli.Pos, 3, Pal.Red);
+            if (heli != null) Dot(heli.Pos, 3.5f, Pal.Red);
         }
 
-        float vw = W / cam.Zoom * sx, vh = H / cam.Zoom * sy;
-        Raylib.BeginScissorMode(mx, my, boxW, boxH);
-        Raylib.DrawRectangleLines(mx + (int)(cam.Target.X * sx - vw / 2), my + (int)(cam.Target.Y * sy - vh / 2),
-            (int)vw, (int)vh, Raylib.Fade(Pal.White, 0.6f));
+        // hrac (sipka ve smeru pohledu)
+        var pp = M(car != null ? car.Pos : pPos);
+        float pa = (car != null ? car.Angle : pAngle) * RadToDeg + 90f;
+        if (Assets.Have("05_ikony/minimapa/m_player.png"))
+            Assets.DrawCentered("05_ikony/minimapa/m_player.png", pp, pa, 0.3f, Pal.White);
+        else
+        {
+            Raylib.DrawCircleV(pp, 6, Raylib.Fade(Pal.Black, 0.5f));
+            Raylib.DrawPoly(pp, 3, 6, pa, Pal.White);
+        }
+
         Raylib.EndScissorMode();
 
-        Dot(spray, 4, new Color(255, 90, 180, 255));
-        Dot(world.BankDoor, 4, new Color(240, 200, 60, 255));
-        Dot(world.HospitalDoor, 4, new Color(250, 110, 110, 255));
-        Dot(world.SafehouseDoor, 4, new Color(110, 220, 150, 255));
-        Dot(world.GunShopDoor, 4, new Color(255, 170, 80, 255));
-        Dot(world.StoreDoor, 4, new Color(120, 220, 230, 255));
-        Dot(world.GasDoor, 4, new Color(255, 110, 110, 255));
-        Dot(world.VillaDoor, 4, new Color(200, 160, 255, 255));
-        float pa = (car != null ? car.Angle : pAngle) * RadToDeg;
-        Raylib.DrawPoly(new Vector2(mx + pPos.X * sx, my + pPos.Y * sy), 3, 6, pa, Pal.White);
-        Txt("M = velka mapa", mx, my - 20, 14, Pal.White);
+        // zlaty okraj az nad obsahem
+        Raylib.DrawRectangleLinesEx(frame, 2, Raylib.Fade(Pal.Yellow, 0.85f));
+
+        int lw = Raylib.MeasureText("MAPA  [M]", 14);
+        Raylib.DrawRectangleRounded(new Rectangle(mx, my - 22, lw + 14, 18), 0.5f, 6, Raylib.Fade(Pal.Black, 0.6f));
+        Txt("MAPA  [M]", mx + 7, my - 21, 14, Pal.Yellow);
     }
 
     void DrawBigMap()
@@ -2705,7 +2858,7 @@ public partial class Game
         Txt("OBCHOD SE ZBRANEMI", px + 24, py + 18, 30, Pal.Yellow);
         Txt($"Penize: ${money}", px + 24, py + 56, 22, new Color(120, 230, 120, 255));
 
-        var mp = Raylib.GetMousePosition();
+        var mp = VMouse();
         for (int i = 0; i < Weapons.All.Length; i++)
         {
             var w = Weapons.All[i];

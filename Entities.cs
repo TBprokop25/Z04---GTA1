@@ -18,10 +18,14 @@ public static class Keys
     public static readonly KeyboardKey R = (KeyboardKey)82;
     public static readonly KeyboardKey M = (KeyboardKey)77;
     public static readonly KeyboardKey P = (KeyboardKey)80;
+    public static readonly KeyboardKey C = (KeyboardKey)67;
     public static readonly KeyboardKey Enter = (KeyboardKey)257;
     public static readonly KeyboardKey Escape = (KeyboardKey)256;
     public static readonly KeyboardKey Space = (KeyboardKey)32;
     public static readonly KeyboardKey Shift = (KeyboardKey)340;
+    public static readonly KeyboardKey LeftAlt = (KeyboardKey)342;
+    public static readonly KeyboardKey RightAlt = (KeyboardKey)346;
+    public static readonly KeyboardKey F11 = (KeyboardKey)300;
     public static readonly KeyboardKey Up = (KeyboardKey)265;
     public static readonly KeyboardKey Down = (KeyboardKey)264;
     public static readonly KeyboardKey Left = (KeyboardKey)263;

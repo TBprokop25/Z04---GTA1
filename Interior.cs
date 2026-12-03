@@ -336,6 +336,17 @@ public partial class Game
 
         DrawInteriorPlayer();
 
+        // jemna vinetace pro hloubku
+        {
+            var darkV = Raylib.Fade(Pal.Black, 0.30f);
+            var clearV = Raylib.Fade(Pal.Black, 0f);
+            int e = 150;
+            Raylib.DrawRectangleGradientV(0, 0, W, e, darkV, clearV);
+            Raylib.DrawRectangleGradientV(0, H - e, W, e, clearV, darkV);
+            Raylib.DrawRectangleGradientH(0, 0, e, H, darkV, clearV);
+            Raylib.DrawRectangleGradientH(W - e, 0, e, H, clearV, darkV);
+        }
+
         // loupez - progress
         if (robbing)
         {
