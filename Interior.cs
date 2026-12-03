@@ -25,6 +25,9 @@ public partial class Game
     }
     readonly List<Station> stations = new();
 
+    // dekorativni NPC v mistnosti (prodavaci, doktor...) - z nove sady textur
+    readonly List<(string tex, Vector2 pos, float phase)> roomNpcs = new();
+
     // Rozmer aktualni mistnosti v nativnich px PNG a pozice vychodu.
     float RNW = 1024, RNH = 768;
     Vector2 exitPos;
@@ -52,6 +55,7 @@ public partial class Game
         robbing = false; robT = 0;
         shop = false;
         BuildStations(p);
+        BuildNpcs(p);
         // start u vychodu, obraceny do mistnosti
         ipPos = new Vector2(exitPos.X, exitPos.Y - 70);
         ipPos.X = Math.Clamp(ipPos.X, WallM, RNW - WallM);
@@ -122,6 +126,50 @@ public partial class Game
                 Act(200, 60, "SATNA - [E] prevleknout", 6);
                 Act(275, 315, "BAR - [E] obcerstveni, zdravi +60 ($50)", 12);
                 break;
+        }
+    }
+
+    // Rozmisteni dekorativnich NPC podle typu budovy (souradnice v nativnich px PNG).
+    void BuildNpcs(Place p)
+    {
+        roomNpcs.Clear();
+        void Npc(string tex, float x, float y) =>
+            roomNpcs.Add((tex, new Vector2(x, y), roomNpcs.Count * 1.7f));
+
+        switch (p)
+        {
+            case Place.Bank:
+                Npc("npc_teller", 400, 250); Npc("npc_guard", 690, 300); break;
+            case Place.Hospital:
+                Npc("npc_doctor", 360, 470); Npc("npc_nurse", 500, 600); break;
+            case Place.GunShop:
+                Npc("npc_gunsmith", 185, 165); break;
+            case Place.Store:
+                Npc("npc_clerk", 430, 160); break;
+            case Place.Gas:
+                Npc("npc_clerk", 300, 285); break;
+            case Place.Villa:
+                Npc("npc_bartender", 275, 270); Npc("npc_rich", 660, 430); break;
+            // Safehouse = tvuj ukryt, bez cizich lidi
+        }
+    }
+
+    void DrawRoomNpcs()
+    {
+        foreach (var (tex, pos, phase) in roomNpcs)
+        {
+            var sp = IScreen(pos);
+            float sc = MathF.Max(0.55f, RScale);
+            float bob = MathF.Sin(animT * 2.5f + phase) * 2f;
+            Raylib.DrawEllipse((int)sp.X, (int)(sp.Y + 11 * sc), 12 * sc, 5 * sc, Raylib.Fade(Pal.Black, 0.3f));
+            string path = $"07_svet/postavy/{tex}-2x.png";
+            if (Assets.Have(path))
+                Assets.DrawCentered(path, sp + new Vector2(0, bob), 0, sc * 0.55f, Pal.White);
+            else
+            {
+                Raylib.DrawCircleV(sp + new Vector2(0, bob), 9 * sc, new Color(180, 160, 140, 255));
+                Raylib.DrawCircleLines((int)sp.X, (int)(sp.Y + bob), 9 * sc, Raylib.Fade(Pal.Black, 0.5f));
+            }
         }
     }
 
@@ -334,6 +382,7 @@ public partial class Game
             }
         }
 
+        DrawRoomNpcs();
         DrawInteriorPlayer();
 
         // jemna vinetace pro hloubku
