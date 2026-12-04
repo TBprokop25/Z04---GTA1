@@ -926,7 +926,11 @@ public partial class Game
 
         if (p.Hp > 0)
         {
-            if (p.Kind == PKind.Civil) { p.FleeT = 4f; p.FleeFrom = pPos; }
+            if (p.Kind == PKind.Civil)
+            {
+                p.FleeT = 4f; p.FleeFrom = pPos;
+                if (byPlayer) { heat += 5f; AlertCivilians(p.Pos, 320, 4f); }   // strelba do lidi zveda hledanost
+            }
             return;
         }
 
@@ -946,11 +950,13 @@ public partial class Game
         }
 
         if (!p.HitByPlayer) return;
+        // vrazda = okamzite po tobe jde policie (min. 1 hvezda a drzi se dost dlouho, nez dorazi)
+        AlertCivilians(p.Pos, 420, 5f);
         switch (p.Kind)
         {
-            case PKind.Civil: heat += 10; AddMoney(50, p.Pos); QuestProgress(QType.Rampage); break;
-            case PKind.Cop: heat += 45; DropLoot(p.Pos, 0.6f); AddMoney(150, p.Pos); QuestProgress(QType.KillCops); break;
-            default: heat += 55; DropLoot(p.Pos, 0.8f); AddMoney(300, p.Pos); QuestProgress(QType.KillCops); break;
+            case PKind.Civil: heat = MathF.Max(heat + 20f, 45f); AddMoney(50, p.Pos); QuestProgress(QType.Rampage); break;
+            case PKind.Cop: heat = MathF.Max(heat + 45f, 70f); DropLoot(p.Pos, 0.6f); AddMoney(150, p.Pos); QuestProgress(QType.KillCops); break;
+            default: heat = MathF.Max(heat + 55f, 100f); DropLoot(p.Pos, 0.8f); AddMoney(300, p.Pos); QuestProgress(QType.KillCops); break;
         }
     }
 

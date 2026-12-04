@@ -100,7 +100,7 @@ public static class Tune
     public const float SoldierFireCd = 0.24f;   // s mezi vystrely vojaka
     public const float CopDamageMul = 0.5f;     // nasobek poskozeni aut od strelby
     public const float HeatDecayNear = 1.2f;    // ubytek hledanosti/s kdyz jsou policajti blizko
-    public const float HeatDecayFar = 8f;       // ... kdyz jsou daleko (utek)
+    public const float HeatDecayFar = 5f;       // ... kdyz jsou daleko (utek)
 }
 
 public enum VKind { Civil, Police, Tank }

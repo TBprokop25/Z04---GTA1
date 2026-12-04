@@ -15,6 +15,9 @@ public partial class Game
     float ipWalk, ipFace = -MathF.PI / 2;
     int savings;                    // ulozene penize v bance (bezpecne pri smrti)
     float villaCd, gasCd;           // cooldowny loupeze (bankCd je v Game.cs)
+    float armedRobCd;               // cooldown ozbrojene loupeze u pultu
+    bool iArmed;                    // hrac ma v budove vytazenou zbran
+    bool roomPanic;                 // NPC v mistnosti utikaji (po vytazeni zbrane)
     Color playerCol = new(210, 150, 40, 255);
 
     // Stanice: Action >= 0 = jednorazova akce (DoStation), Action < 0 = loupez (drzet E).
@@ -22,11 +25,13 @@ public partial class Game
     {
         public Vector2 Pos; public string Label = ""; public int Action;
         public int LootMin, LootMax; public float RobHeat, RobTime, RobCdSet;
+        public bool NeedArmed;      // loupez jen kdyz ma hrac vytazenou zbran (vyhrozovani u pultu)
     }
     readonly List<Station> stations = new();
 
     // dekorativni NPC v mistnosti (prodavaci, doktor...) - z nove sady textur
-    readonly List<(string tex, Vector2 pos, float phase)> roomNpcs = new();
+    class RoomNpc { public string Tex = ""; public Vector2 Pos, Home; public float Phase; }
+    readonly List<RoomNpc> roomNpcs = new();
 
     // Rozmer aktualni mistnosti v nativnich px PNG a pozice vychodu.
     float RNW = 1024, RNH = 768;
@@ -54,6 +59,7 @@ public partial class Game
         scr = Scr.Interior;
         robbing = false; robT = 0;
         shop = false;
+        iArmed = false; roomPanic = false; armedRobCd = 0;
         BuildStations(p);
         BuildNpcs(p);
         // start u vychodu, obraceny do mistnosti
@@ -76,8 +82,8 @@ public partial class Game
     }
 
     // Loupezny cooldown podle typu stanice (persistuje i mimo interier - tika v UpdateBank).
-    float GetRobCd(int action) => action == -1 ? bankCd : action == -2 ? villaCd : gasCd;
-    void SetRobCd(int action, float v) { if (action == -1) bankCd = v; else if (action == -2) villaCd = v; else gasCd = v; }
+    float GetRobCd(int action) => action == -1 ? bankCd : action == -2 ? villaCd : action == -4 ? armedRobCd : gasCd;
+    void SetRobCd(int action, float v) { if (action == -1) bankCd = v; else if (action == -2) villaCd = v; else if (action == -4) armedRobCd = v; else gasCd = v; }
 
     void BuildStations(Place p)
     {
@@ -85,6 +91,9 @@ public partial class Game
         void Act(float x, float y, string label, int action) => stations.Add(new Station { Pos = new(x, y), Label = label, Action = action });
         void Rob(float x, float y, string label, int action, int lo, int hi, float heat, float time, float cd) =>
             stations.Add(new Station { Pos = new(x, y), Label = label, Action = action, LootMin = lo, LootMax = hi, RobHeat = heat, RobTime = time, RobCdSet = cd });
+        // ozbrojena loupez u pultu - funguje jen s vytazenou zbrani (vyhrozovani)
+        void RobGun(float x, float y, string label, int lo, int hi, float heat, float time) =>
+            stations.Add(new Station { Pos = new(x, y), Label = label, Action = -4, LootMin = lo, LootMax = hi, RobHeat = heat, RobTime = time, RobCdSet = 9999f, NeedArmed = true });
 
         switch (p)
         {
@@ -93,6 +102,7 @@ public partial class Game
                 Rob(866, 150, "SEJF - podrz [E] a vykradni", -1, 5000, 8000, 150f, 12f, 150f);
                 Act(400, 300, "PREPAZKA - [E] vlozit penize", 1);
                 Act(220, 705, "BANKOMAT - [E] vybrat penize", 2);
+                RobGun(520, 300, "PREPAZKA - vyhrozuj zbrani, podrz [E]", 1200, 3000, 110f, 4f);
                 break;
             case Place.Hospital:
                 RNW = 1024; RNH = 768; roomTex = "room_hospital"; exitPos = new(160, 735);
@@ -108,11 +118,13 @@ public partial class Game
             case Place.GunShop:
                 RNW = 768; RNH = 512; roomTex = "room_gunshop"; exitPos = new(145, 480);
                 Act(185, 205, "PULT - [E] obchod se zbranemi", 7);
+                RobGun(280, 205, "PULT - vyhrozuj zbrani, podrz [E]", 600, 1600, 95f, 4f);
                 break;
             case Place.Store:
                 RNW = 768; RNH = 512; roomTex = "room_store"; exitPos = new(648, 480);
                 Act(40, 220, "LEDNICE - [E] zdravi +40 ($60)", 8);
                 Act(180, 160, "REGAL - [E] brneni +50 ($800)", 9);
+                RobGun(430, 220, "KASA - vyhrozuj zbrani, podrz [E]", 300, 900, 75f, 3f);
                 break;
             case Place.Gas:
                 RNW = 768; RNH = 512; roomTex = "room_gas"; exitPos = new(128, 480);
@@ -134,7 +146,7 @@ public partial class Game
     {
         roomNpcs.Clear();
         void Npc(string tex, float x, float y) =>
-            roomNpcs.Add((tex, new Vector2(x, y), roomNpcs.Count * 1.7f));
+            roomNpcs.Add(new RoomNpc { Tex = tex, Pos = new(x, y), Home = new(x, y), Phase = roomNpcs.Count * 1.7f });
 
         switch (p)
         {
@@ -156,13 +168,13 @@ public partial class Game
 
     void DrawRoomNpcs()
     {
-        foreach (var (tex, pos, phase) in roomNpcs)
+        foreach (var n in roomNpcs)
         {
-            var sp = IScreen(pos);
+            var sp = IScreen(n.Pos);
             float sc = MathF.Max(0.55f, RScale);
-            float bob = MathF.Sin(animT * 2.5f + phase) * 2f;
+            float bob = MathF.Sin(animT * (roomPanic ? 9f : 2.5f) + n.Phase) * (roomPanic ? 3.5f : 2f);
             Raylib.DrawEllipse((int)sp.X, (int)(sp.Y + 11 * sc), 12 * sc, 5 * sc, Raylib.Fade(Pal.Black, 0.3f));
-            string path = $"07_svet/postavy/{tex}-2x.png";
+            string path = $"07_svet/postavy/{n.Tex}-2x.png";
             if (Assets.Have(path))
                 Assets.DrawCentered(path, sp + new Vector2(0, bob), 0, sc * 0.55f, Pal.White);
             else
@@ -170,6 +182,8 @@ public partial class Game
                 Raylib.DrawCircleV(sp + new Vector2(0, bob), 9 * sc, new Color(180, 160, 140, 255));
                 Raylib.DrawCircleLines((int)sp.X, (int)(sp.Y + bob), 9 * sc, Raylib.Fade(Pal.Black, 0.5f));
             }
+            if (roomPanic)
+                Txt("!", (int)sp.X - 3, (int)(sp.Y - 26 * sc), 20, new Color(255, 80, 80, 255));
         }
     }
 
@@ -204,6 +218,32 @@ public partial class Game
             else { UpdateShop(); return; }
         }
 
+        // vytazeni / schovani zbrane (SPACE) - uvnitr budovy jde taky "vytahovat zbran"
+        if (Raylib.IsKeyPressed(Keys.Space))
+        {
+            iArmed = !iArmed;
+            Sfx.Play(Snd.Click);
+            if (iArmed)
+            {
+                if (roomNpcs.Count > 0) { roomPanic = true; Say("Vytahl jsi zbran! Vsichni k zemi - jdi k pultu a podrz [E]."); }
+                else Say("Vytahl jsi zbran.");
+            }
+            else { roomPanic = false; Say("Schoval jsi zbran."); }
+        }
+
+        // panika NPC - utikaji od hrace ke zdi
+        if (roomPanic)
+        {
+            foreach (var n in roomNpcs)
+            {
+                var away = n.Pos - ipPos;
+                if (away.LengthSquared() < 1) away = new Vector2(0, -1);
+                n.Pos += Vector2.Normalize(away) * 90f * dt;
+                n.Pos.X = Math.Clamp(n.Pos.X, WallM, RNW - WallM);
+                n.Pos.Y = Math.Clamp(n.Pos.Y, WallM, RNH - WallM);
+            }
+        }
+
         // pohyb po mistnosti
         Vector2 mv = Vector2.Zero;
         if (Raylib.IsKeyDown(Keys.W) || Raylib.IsKeyDown(Keys.Up)) mv.Y -= 1;
@@ -222,7 +262,12 @@ public partial class Game
 
         // loupez - drzet E u sejfu/kasy
         var rob = NearestRob();
-        if (rob != null && GetRobCd(rob.Action) <= 0 && Raylib.IsKeyDown(Keys.E))
+        if (rob != null && rob.NeedArmed && !iArmed)
+        {
+            // u pultu, ale bez zbrane - jen napoveda, loupez nezacne
+            robbing = false;
+        }
+        else if (rob != null && GetRobCd(rob.Action) <= 0 && Raylib.IsKeyDown(Keys.E))
         {
             if (!robbing) { robbing = true; robT = 0; Sfx.Play(Snd.Siren, 1f, 0.5f); }
             robT += dt;
@@ -375,7 +420,10 @@ public partial class Game
 
             if (near)
             {
-                string lbl = onCd ? $"{s.Label}  (pockej {Math.Ceiling(GetRobCd(s.Action))}s)" : s.Label;
+                string lbl;
+                if (s.NeedArmed && onCd) lbl = "PULT - uz vykradeno";
+                else if (s.NeedArmed && !iArmed) lbl = $"{s.Label}  ([SPACE] vytahni zbran)";
+                else lbl = onCd ? $"{s.Label}  (pockej {Math.Ceiling(GetRobCd(s.Action))}s)" : s.Label;
                 int tw = Raylib.MeasureText(lbl, 18);
                 Raylib.DrawRectangle((int)sp.X - tw / 2 - 8, (int)sp.Y - 46, tw + 16, 26, Raylib.Fade(Pal.Black, 0.75f));
                 Txt(lbl, (int)sp.X - tw / 2, (int)sp.Y - 42, 18, onCd ? new Color(220, 220, 225, 255) : Pal.Yellow);
@@ -409,7 +457,9 @@ public partial class Game
         Raylib.DrawRectangle(0, 0, W, 40, Raylib.Fade(Pal.Black, 0.6f));
         Txt(PlaceName(place), 20, 8, 26, Pal.Yellow);
         Txt($"Hotovost: ${money}    Na ucte: ${savings}    HP {(int)pHp}  AP {(int)pArmor}", 300, 11, 20, Pal.White);
-        Txt("WASD = chuze    [E] = pouzit    u vychodu [E] / ESC = odejit", 20, H - 28, 16, new Color(200, 200, 205, 255));
+        Txt("WASD = chuze    [E] = pouzit    [SPACE] = zbran    u vychodu [E] / ESC = odejit", 20, H - 28, 16, new Color(200, 200, 205, 255));
+        if (iArmed)
+            Txt("ZBRAN VYTAZENA", W - 190, 11, 20, new Color(255, 90, 80, 255));
 
         if (msgT > 0)
         {
@@ -439,5 +489,13 @@ public partial class Game
         Raylib.DrawCircleV(p + side * 7 * sc - fwd * swing * 0.6f, 2.6f * sc, skin);
         Raylib.DrawCircleV(p - side * 7 * sc + fwd * swing * 0.6f, 2.6f * sc, skin);
         Raylib.DrawCircleV(p + fwd * 1.5f * sc, 4.9f * sc, skin);
+
+        // vytazena zbran - pistole v ruce
+        if (iArmed)
+        {
+            var muzzle = p + fwd * 16f * sc + side * 5f * sc;
+            Raylib.DrawLineEx(p + fwd * 8f * sc, muzzle, 3.2f * sc, new Color(30, 30, 35, 255));
+            Raylib.DrawCircleV(muzzle, 2.2f * sc, new Color(60, 60, 70, 255));
+        }
     }
 }
